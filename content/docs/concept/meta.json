@@ -15,6 +15,7 @@
     "routing/trampoline-routing",
     "---Liquidity---",
     "liquidity/overview",
+    "liquidity/hosted-lsp",
     "liquidity/concept-labs",
     "---Security & Auth---",
     "biscuit-auth",

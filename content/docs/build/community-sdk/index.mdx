@@ -8,8 +8,8 @@ url: /docs/build/community-sdk
 import { Callout } from 'fumadocs-ui/components/callout';
 
 Community SDKs add higher-level application patterns on top of Fiber. They can
-shorten common integration work such as running a browser node, adding passkey
-authentication, or rendering a checkout flow.
+shorten common integration work such as running a browser node, connecting a
+wallet to Hosted LSP, or rendering a checkout flow.
 
 <Callout type="warning" title="Community-maintained software">
   The projects in this section are maintained by their respective community
@@ -24,6 +24,7 @@ authentication, or rendering a checkout flow.
 | --- | --- | --- |
 | [fiber-pay](/docs/build/community-sdk/fiber-pay) | Typed RPC clients, browser WASM nodes, passkeys, React payment UI, and operator automation | Actively maintained; v0.3.1 declares Fiber JS 0.9.x; 0.10.1 requires integration testing |
 | [fiber-checkout](/docs/build/community-sdk/fiber-checkout) | Adding an invoice-based checkout component or custom checkout hooks to a React app | Spark grant completed; stable maintenance |
+| [Fiber LSP SDK for TypeScript](/docs/build/community-sdk/fiber-lsp-sdk) | Connecting a browser or Node.js wallet to Hosted LSP without running a local Fiber node | `fiber-lsp-sdk` v0.1.1 targets Fiber v0.11.0-rc1 for devnet and testnet |
 
 ## How projects are selected
 
@@ -52,5 +53,7 @@ it.
   automation.
 - Use **fiber-checkout** when your main requirement is an embeddable React
   checkout that creates invoices and observes their payment status.
+- Use the [Fiber LSP SDK for TypeScript](/docs/build/community-sdk/fiber-lsp-sdk)
+  when your wallet connects to Hosted LSP and keeps channel signing on the client.
 - Use the [Fiber RPC reference](/docs/api-reference) directly when you need
   complete control or do not want another SDK dependency.

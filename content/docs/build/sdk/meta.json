@@ -2,6 +2,7 @@
   "title": "SDK",
   "pages": [
     "js",
-    "wasm-node"
+    "wasm-node",
+    "hosted-lsp"
   ]
 }

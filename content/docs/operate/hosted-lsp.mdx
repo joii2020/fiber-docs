@@ -1,0 +1,88 @@
+---
+title: Run a Hosted LSP
+description: Set up Hosted LSP on a Fiber release candidate, verify the service, and register wallets
+date: 2026-11-25
+---
+
+import { Callout } from 'fumadocs-ui/components/callout';
+
+A single `fnn` process runs [Hosted LSP](/docs/concept/liquidity/hosted-lsp), including the public trampoline node and the private channels for registered wallets. See [Fiber's Hosted LSP guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md).
+
+<Callout type="info" title="Use the release candidate on devnet or testnet">
+  [Fiber v0.11.0-rc1](https://github.com/nervosnetwork/fiber/releases/tag/v0.11.0-rc1) is the first release candidate with Hosted LSP. Use it on devnet or testnet, not mainnet. For this walkthrough, start with a fresh devnet.
+</Callout>
+
+## Enable the service
+
+Download `fnn` for your platform from the [v0.11.0-rc1 release assets](https://github.com/nervosnetwork/fiber/releases/tag/v0.11.0-rc1). The release binaries include the `lsp` feature, but the service still needs to be enabled in your node configuration. To build from source instead, run the following in your Fiber checkout. See [Fiber's Hosted LSP configuration guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#configuration-and-operating-boundaries).
+
+```bash
+git checkout --detach v0.11.0-rc1
+cargo build --locked --release -p fiber-bin --bin fnn --features lsp
+```
+
+To start Hosted LSP, `fnn` requires both `rpc.biscuit_public_key` and `rpc.biscuit_private_key_path`. The public key enables RPC authentication, even on localhost. The matching private key signs tenant tokens. Generate the pair with `biscuit keypair` and save the private key in a file readable only by the account running Fiber. See [Eclipse Biscuit's key generation instructions](https://doc.biscuitsec.org/getting-started/my-first-biscuit#creating-a-private-key).
+
+Add the following settings to a working [node configuration](/docs/operate/config-reference). Keep your existing chain, P2P, and CKB RPC settings, and replace the example public key and private key path with your own.
+
+```yaml
+services:
+  - fiber
+  - ckb
+  - rpc
+  - lsp
+
+fiber:
+  disable_built_in_watchtower: false
+
+rpc:
+  listening_addr: "127.0.0.1:8227"
+  biscuit_public_key: "ed25519/<public-key>"
+  biscuit_private_key_path: "/absolute/path/to/biscuit-private.key"
+  enabled_modules: [channel, graph, payment, info, invoice, peer, watchtower, lsp, pubsub]
+  ws_listening_addr: "127.0.0.1:8229"
+
+lsp:
+  max_active_tenants: 64
+  max_pending_deliveries: 1024
+  max_pending_deliveries_per_tenant: 64
+```
+
+Leave the built-in watchtower enabled. Hosted LSP requires it. The `--services` flag replaces the YAML list, so include `lsp` if you use the flag.
+
+If you set `rpc.enabled_modules`, include `lsp` and the other modules your clients use. To let clients subscribe to signing updates over WebSocket, enable `pubsub` and set `rpc.ws_listening_addr`. The addresses in this example accept only local connections. For remote clients, use HTTPS and secure WebSocket (`wss://`). See [Fiber's RPC subscription reference](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/crates/fiber-lib/src/rpc/README.md#subscription).
+
+`max_active_tenants` controls how many registered tenants can be active at once. It does not limit registrations. Use `max_pending_deliveries` to limit unfinished incoming payments across the service and `max_pending_deliveries_per_tenant` to set the limit for each tenant. See [Fiber's LSP configuration guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#configuration-and-operating-boundaries) for the full list of limits.
+
+Set `lsp.max_buffer_duration_ms` to shorten how long the LSP can wait before forwarding a payment. The default wait limit is 24 hours, but the deadline for the invoice or incoming payment can end the wait sooner. Wallets cannot set this limit per invoice. See [how Fiber receives and buffers hosted payments](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#receiving-and-buffering-a-payment).
+
+## Verify the service
+
+Start `fnn` with `--dir` pointing to the data directory that contains `config.yml`.
+
+```bash
+/path/to/fnn --dir /path/to/fiber-data
+```
+
+Set `LSP_STATUS_TOKEN` to a Biscuit operator token that grants `read("lsp")`, then run the status check. See [Fiber's LSP permissions](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#registering-and-accessing-a-tenant) and [how to sign a Biscuit token](/docs/concept/security/biscuit-auth#4-how-to-sign-an-auth-token).
+
+```bash
+curl -sS http://127.0.0.1:8227 \
+  -H "Authorization: Bearer $LSP_STATUS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"lsp_get_status","params":[]}'
+```
+
+A successful response includes `registered_tenants` and `active_tenants` in `result`. Both counts can be zero on a new node. See [Fiber's `lsp_get_status` reference](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/crates/fiber-lib/src/rpc/README.md#lsp-lsp_get_status).
+
+If the node does not recognize the method, check that you built `fnn` with `lsp` and included `lsp` in the service and RPC module lists. If the node rejects the token, check that it was issued with the node's Biscuit key and grants `read("lsp")`.
+
+## Register a tenant
+
+The wallet signs a fresh registration proof with its `RootSigner`. The signature covers the LSP's public node key, so a node with a different key cannot accept the proof. The LSP operator submits the proof to `lsp_register_tenant`. Fiber verifies it and issues or refreshes the tenant's access token. Fiber does not require an app account or a separate registration backend. See [Fiber's `lsp_register_tenant` reference](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/crates/fiber-lib/src/rpc/README.md#lsp-lsp_register_tenant).
+
+`write("lsp")` is a Biscuit RPC permission, not part of the wallet's proof. The authenticated RPC endpoint rejects registration without a valid operator token granting it. The same permission lets operators start or evict tenants and revoke their tokens. Tenant tokens cannot call these methods, and inspection requires the separate `read("lsp")` permission. See [Fiber's LSP permission rules](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/crates/fiber-lib/src/rpc/biscuit.rs#L147-L154).
+
+Registering a tenant or refreshing its token does not start its channels. Use `lsp_list_tenants` to see which tenants are active and check the status of their channels. Use `lsp_get_payment_delivery` to look up an incoming payment by its hash. See [Fiber's LSP RPC reference](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/crates/fiber-lib/src/rpc/README.md#lsp).
+
+For native wallet integration and a devnet test checklist, see [Build a wallet with Hosted LSP](/docs/build/sdk/hosted-lsp).

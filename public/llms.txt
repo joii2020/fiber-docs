@@ -25,9 +25,11 @@ Fiber Network Node (FNN) is the reference Rust implementation. fiber-js provides
 - [Toolchain Overview](https://www.fiber.world/docs/build/toolchain): A complete map of the Fiber ecosystem — tools, libraries, and how they fit together
 - [JavaScript SDK](https://www.fiber.world/docs/build/sdk/js): TypeScript/JavaScript SDK for Fiber Network — channels, invoices, payments, and more
 - [WASM Node](https://www.fiber.world/docs/build/sdk/wasm-node): Run Fiber Network node using WebAssembly
+- [Build a wallet with Hosted LSP](https://www.fiber.world/docs/build/sdk/hosted-lsp): Integrate a native wallet with Fiber Hosted LSP using the Rust signer SDK, JSON-RPC, and an independent CKB data source
 - [Community SDK Overview](https://www.fiber.world/docs/build/community-sdk): Community-maintained libraries and toolchains for building Fiber applications
 - [fiber-pay](https://www.fiber.world/docs/build/community-sdk/fiber-pay): Community toolchain for Fiber RPC, browser nodes, passkeys, React payment flows, and automation
 - [fiber-checkout](https://www.fiber.world/docs/build/community-sdk/fiber-checkout): Community-maintained React components and hooks for Fiber invoice checkout flows
+- [Fiber LSP SDK for TypeScript](https://www.fiber.world/docs/build/community-sdk/fiber-lsp-sdk): Independently maintained TypeScript SDK for browser and Node.js wallets using Fiber Hosted LSP
 - [Fiber FFI User Guide](https://www.fiber.world/docs/build/ffi/ffi-user-guide): Embed Fiber nodes through a C ABI for mobile, desktop, and other native runtimes
 - [Android Native Integration](https://www.fiber.world/docs/build/ffi/android-native-integration): Integrate fiber-ffi into an Android app through JNI and the native C ABI
 - [iOS Native Integration](https://www.fiber.world/docs/build/ffi/ios-native-integration): Integrate fiber-ffi into an iOS app through Swift and an Objective-C bridging header
@@ -39,6 +41,7 @@ Fiber Network Node (FNN) is the reference Rust implementation. fiber-js provides
 ## Node Operations
 
 - [Configuration Reference](https://www.fiber.world/docs/operate/config-reference): Reference for Fiber Node config.yml fields, supported overrides, and defaults
+- [Run a Hosted LSP](https://www.fiber.world/docs/operate/hosted-lsp): Set up Hosted LSP on a Fiber release candidate, verify the service, and register wallets
 - [Fiber Node Backup](https://www.fiber.world/docs/operate/backup): Back up and restore Fiber v0.10.1 node data
 - [Connect Public Nodes](https://www.fiber.world/docs/operate/connect-nodes): Connect your Fiber node to public Mainnet or Testnet nodes
 
@@ -54,6 +57,7 @@ Fiber Network Node (FNN) is the reference Rust implementation. fiber-js provides
 - [Multi-Hop Payments](https://www.fiber.world/docs/concept/routing/multi-hop): How Fiber routes payments through intermediate nodes using time-locked contracts and onion encryption
 - [Trampoline Routing](https://www.fiber.world/docs/concept/routing/trampoline-routing): How Fiber delegates pathfinding to trampoline nodes so lightweight clients can route payments without a full network graph
 - [Understanding Fiber Liquidity](https://www.fiber.world/docs/concept/liquidity/overview): Learn how directional balances, routing, MPP, rebalancing, and liquidity services affect Fiber payments
+- [Hosted LSP](https://www.fiber.world/docs/concept/liquidity/hosted-lsp): How wallets use Fiber channels, sign updates locally, and settle pending payments after reconnecting
 - [Liquidity Concept Labs](https://www.fiber.world/docs/concept/liquidity/concept-labs): Explore directional balances, route bottlenecks, multi-path payments, fees, and channel rebalancing through deterministic simulations.
 - [Biscuit Authentication in Fiber](https://www.fiber.world/docs/concept/security/biscuit-auth): Overview of Biscuit authentication and how it's integrated into Fiber's RPC system
 - [Watchtower](https://www.fiber.world/docs/concept/security/watchtower): How Fiber watchtower monitors channels and protects your funds from fraud

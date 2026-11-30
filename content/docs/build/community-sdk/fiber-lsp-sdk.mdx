@@ -1,0 +1,25 @@
+---
+title: Fiber LSP SDK for TypeScript
+description: Independently maintained TypeScript SDK for browser and Node.js wallets using Fiber Hosted LSP
+date: 2026-11-29
+---
+
+import { Callout } from 'fumadocs-ui/components/callout';
+
+[`fiber-lsp-sdk`](https://github.com/joii2020/fiber-lsp-sdk-ts/tree/ea859f95095a812160da0c9ca8972baea90b8370) is a TypeScript SDK for connecting browser and Node.js wallets to [Fiber Hosted LSP](/docs/concept/liquidity/hosted-lsp). It handles tenant registration, channel signing, payments, and recovery of unfinished operations. It wraps Fiber's Rust signer in WebAssembly so channel keys and signing stay in the client without running a local Fiber node.
+
+<Callout type="info" title="Independent community project">
+  This SDK is maintained by `joii2020` in a personal repository. It is not an official Fiber or Nervos SDK. Version `0.1.1` targets [Fiber v0.11.0-rc1](https://github.com/nervosnetwork/fiber/releases/tag/v0.11.0-rc1) for devnet and testnet evaluation.
+</Callout>
+
+## Try the SDK
+
+Install the [published package](https://www.npmjs.com/package/fiber-lsp-sdk/v/0.1.1). Node.js apps require Node.js 24 or later.
+
+```bash
+npm install fiber-lsp-sdk@0.1.1
+```
+
+Your app supplies the LSP configuration, a way to send signed registration proofs to the LSP operator, an independently trusted CKB data source, a CKB wallet for channel funding, persistent signer storage, and a callback for user approval. The operator can provide the registration endpoint. The app does not need to hold the operator token or create a separate user account for Fiber.
+
+Use the project's [integration guide](https://github.com/joii2020/fiber-lsp-sdk-ts/blob/ea859f95095a812160da0c9ca8972baea90b8370/docs/integration.md), [中文接入指南](https://github.com/joii2020/fiber-lsp-sdk-ts/blob/ea859f95095a812160da0c9ca8972baea90b8370/docs/integration-zh.md), or [local devnet example](https://github.com/joii2020/fiber-lsp-sdk-ts/blob/ea859f95095a812160da0c9ca8972baea90b8370/examples/README.md) for setup and payment flows. For the Rust SDK and JSON-RPC path, see [Build a wallet with Hosted LSP](/docs/build/sdk/hosted-lsp).

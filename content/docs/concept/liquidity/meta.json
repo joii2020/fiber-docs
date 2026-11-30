@@ -2,6 +2,7 @@
   "title": "Liquidity",
   "pages": [
     "overview",
+    "hosted-lsp",
     "concept-labs"
   ]
 }

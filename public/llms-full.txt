@@ -1623,6 +1623,8 @@ The Fiber JavaScript SDK (@ckb-ccc/fiber) is a typed, camelCase client for Fiber
 
 @ckb-ccc/fiber is a high-level TypeScript/JavaScript SDK for building on the Fiber Network — Nervos CKB's payment channel network. It wraps the Fiber node JSON-RPC with a typed, camelCase API and is part of the CCC (Common Chains Connector) stack.
 
+If your wallet uses Fiber's Hosted LSP, follow Build a wallet with Hosted LSP to register the wallet, open a channel, and make a payment.
+
 Fiber payment channels are inherently two-party: one side opens a channel, the other accepts it; one side creates an invoice, the other pays it; either side can close the channel. This guide walks through every interaction from both perspectives, using "Alice" and "Bob" as the two parties.
 
 ## Installation
@@ -1919,13 +1921,131 @@ Node.js environments are only suitable for testing or special integration scenar
 
 ---
 
+## Build a wallet with Hosted LSP
+
+Source: https://www.fiber.world/docs/build/sdk/hosted-lsp
+
+A phone can lose its network connection or have its wallet app suspended at any time. With Fiber Hosted LSP, the wallet does not need to run an always-online Fiber node. The LSP runs the tenant's channel and payment logic and connects it to the Fiber network through a public trampoline node. The wallet keeps the tenant root key and channel signing keys on the user's device. When a channel update needs the wallet's signature, the LSP waits for the wallet to verify and sign it.
+
+This guide uses the fiber-lsp-sdk Rust crate and Fiber's JSON-RPC interface. A Rust app can link the crate directly. A mobile app written in another language can call it through a native binding supplied by the app. The same client flow applies either way.
+
+  The examples use Fiber v0.11.0-rc1. Use this release candidate on devnet or testnet, not mainnet. Keep the SDK, RPC types, and node on a known compatible revision. If you run the service yourself, see Run a Hosted LSP.
+
+## What the client needs to supply
+
+| Component | Responsibility |
+| --- | --- |
+| fiber-lsp-sdk | Creates the wallet's tenant identity and channel signing keys, checks requests against local authorizations, and saves signing and recovery records before returning signatures. |
+| Wallet app | Sends JSON-RPC requests, keeps a signing loop running while the app is active, obtains user approval, and restores unfinished operations after a restart. The SDK does not open connections or run background tasks. |
+| Wallet storage | Keeps the root secret in secure storage, implements SignerStore for durable signing records, and saves HostedSessionState and operation records. Implement OpeningPersistence to save session state during channel opening. |
+| CKB wallet and chain source | The wallet approves and signs the CKB inputs it controls. The app checks chain state using a CKB source it trusts independently of the LSP. The funding wallet key and Fiber channel keys are separate. |
+| Hosted LSP | Hosts the tenant's private channel with the public trampoline node, routes payments, and monitors the channel on CKB. It holds a separate tenant node key for protocol identity and invoice signing. That key cannot authorize the wallet's channel updates. |
+
+Add the SDK and its matching types to your Rust project. The SDK enables its JSON-RPC types and session helpers by default.
+
+[toml code block]
+
+Get the LSP's tenant HTTP RPC address, WebSocket address if available, and verified public node key from your deployment configuration. Also configure your own CKB network and the trusted funding and commitment contract deployments for that network. For remote connections, use HTTPS and wss://.
+
+## 1. Create or restore a tenant and register it
+
+A tenant identifies the wallet on the LSP. Fiber derives its ID from the wallet's root public key and uses it to separate channels, invoices, and payments. A tenant is not an app login or a CKB funding address.
+
+For a new tenant, call RootSigner::createrandom(store). Securely save the returned root key backup and the signer state before making a network request. Create a HostedSession from the signer. For an existing tenant, reopen the root signer with RootSigner::open using the same root secret and store, then restore the saved HostedSessionState. Do not create a new root key to recover an existing channel.
+
+To register, generate a fresh 32-byte request ID with a cryptographically secure random source. The SDK signs it together with the verified LSP node key, the wallet's root public key, and the current Unix time in milliseconds from the wallet's clock.
+
+[rust code block]
+
+Send the proof for submission to lspregistertenant. The caller of that RPC needs an operator Biscuit token with write("lsp"). A wallet distributed to users sends its signed proof to an operator-controlled registration service and receives the result back. An operator-controlled CLI, such as the local test client in fiber-lab, can call the RPC directly. Fiber does not require an app account or a separate backend owned by the wallet developer. The root secret never leaves the wallet, and the operator token never ships with the wallet app. Operator registration flow
+
+Check that the response belongs to the expected tenant and root public key, then pass it to session.finishregistration(result) and persist session.state(). Save the returned tenant token and expiresatms with that session. For subsequent channel and payment RPCs, send the tenant token, not the operator token, as Authorization: Bearer . The token grants access to the tenant's RPCs but does not sign channel updates.
+
+If a registration response is lost, repeat registration with the same root identity and a fresh proof. The server will not accept a reused request ID. Renew an expired or revoked tenant token through the same proof flow, save the updated session, and reconnect the transports with the new token. Renewal does not open a new channel. Registration RPC reference
+
+## 2. Build the channel signing loop
+
+The same loop advances opening, payments, and cooperative closing. The LSP saves a signing request and pauses that channel transition. The client polls getchannelsigningstatus, or subscribes to channelsigning over the authenticated WebSocket. Both return a channel ID and signing status. Feed them into the same handler, whether they came from a poll or a subscription.
+
+[json code block]
+
+After checking that the response belongs to the channel you are driving, ask the SDK to validate it. This helper can be used with either transport.
+
+[rust code block]
+
+Handle the result before sending anything back to Fiber.
+
+| ProcessOutcome | App action |
+| --- | --- |
+| Idle | No signature is needed now. Keep checking the operation's status. |
+| NeedConfirmation(pending) | Review the request against the user's approved operation. If approved, call session.confirm(pending, freshnowms). The SDK checks the state and time again before signing. |
+| ReadyToSubmit(SubmitParams::Channel(params)) | Persist the request and returned parameters, then send submitchannelsignature with JSON-RPC params: [params] and the tenant token. |
+| Denied or an error | Do not submit a signature. Report the rejection or verification error. |
+
+Process only one signing request at a time per channel. Use the wallet's own clock. To start with explicit approval, use SigningPolicy::Manual. A user can approve a payment once and let the app handle the subsequent verified signatures within that payment's authorization. Do not treat an LSP request as user consent. The signature payload includes the request ID and any next-round public material the SDK generated. Do not construct those independently.
+
+After a disconnect, reconnect and subscribe again. Fiber sends currently pending requests on subscription, not a history of every event you missed. Re-query the channel or payment status. If a signature submission times out, check the current request before retrying. Replay only the same saved response for the same channel, request ID, and unchanged request content. Signing RPCs · Subscriptions
+
+## 3. Open a private channel and fund it
+
+The tenant opens a private channel to the LSP's public trampoline node. For sending, the wallet's side of the channel needs spendable balance. For receiving, the trampoline side needs enough balance to forward a payment to the wallet. Agree on contributions and fee limits before starting. Creating a channel with only wallet-side liquidity does not give it inbound liquidity.
+
+1. Save the opening intent. Record the approved asset, contributions, refund lock, commitment delay and fee rate, and funding fee limits. Call allocatependingchannel() and put the public material from fiberlspsdk::json::openmaterialtorpc in externalchannel_signer. Set public: false and use the verified public trampoline key as the peer. Save the session and original request before sending it.
+2. Verify the frozen funding proposal. Call HostedSession::opentenantchannel with trusted OpeningNetwork, a TenantOpeningRpc adapter for openchannelwithexternalfunding, a FundingVerifier, and OpeningPersistence. The result includes channelid, unsignedfundingtx, and the required hosted openingcontext. The funding verifier independently resolves input cells and checks asset, both contributions, wallet net debit, change, and fees. Return all approved input outpoints in transaction order. The SDK checks the proposal against the saved intent and records the funding and channel-key binding.
+3. Complete the initial commitment exchange before signing funding inputs. Drive the signing loop until the channel is in SigningCommitment with both OURCOMMITMENTSIGNEDSENT and THEIRCOMMITMENTSIGNEDSENT. Also require session.channelsigner(channelid).await?.hasverifiedopening_exit().await? to return true. This local check means the wallet has a complete, verified commitment it can use for recovery. A frozen funding proposal alone is not enough.
+4. Sign the funding transaction, then submit it. Recheck the original proposal and live inputs. Have the CKB wallet sign only its own inputs without changing the raw transaction. Save the signed transaction and its hash before calling submitsignedfunding_tx. Check that the returned channel ID and funding hash match your records. If the response is lost, query chain and channel state before retrying the saved transaction.
+5. Confirm the channel is usable. Wait for ChannelReady from listchannels and independently check that the funding transaction is committed on CKB and matches the approved transaction. Only then enable payments.
+
+If opening is interrupted, restore the same signer, saved request, and proposal. Do not change the terms or allocate a new signer just because the response was lost. A definitively rejected opening with changed terms needs a fresh signer. Opening RPC · SDK opening checks
+
+## 4. Send and receive payments
+
+Use the same signing loop for both directions. A successful RPC response means the request was accepted or processed at that stage. It does not by itself mean the wallet can show a payment as complete.
+
+### Send a payment
+
+1. Parse and verify the invoice. Show the recipient, asset, amount, and fee limit to the user. Check the invoice expiry and the channel's spendable balance.
+2. Save the payment hash and intended amount, direction, and deadlines before calling sendpayment. Use ChannelSigner::authorize_payment to record the approved outgoing transfer. Its authorized amount must match the actual outgoing TLC amount, including any fee budget carried in that conditional payment. Do not assume it equals the invoice amount. Use a single-part payment with the SDK's single-part authorization model.
+3. Call sendpayment with the tenant token and drive the signing loop. Track the original hash with getpayment. Verify any returned preimage against the authorized hash before calling authorizefulfillment so the SDK can verify the subsequent commitment that settles the payment.
+4. Show success only after getpayment reports Success and the wallet has verified that the matching transfer was added and settled in the two commitment histories, with a complete local recovery signature and reconciled balances. If the request times out, look up the original hash before attempting another payment.
+
+### Receive a payment
+
+1. Generate a random payment preimage in the wallet and persist it with its hash and the approved invoice terms. Record the inbound authorization with ChannelSigner::authorizeinvoice. Call newinvoice to create a hold invoice with paymenthash and without paymentpreimage. Do not enable multipart payment for a hosted invoice. Verify that the returned invoice matches the amount, asset, hash, expiry, tenant invoice public key, and public trampoline hint before sharing it.
+2. Keep the signer responsive while receiving. Received from getinvoice means the payment has arrived but has not settled. Wait until the wallet has a complete, recoverable local commitment containing the matching incoming TLC.
+3. Call authorizepreimagerelease immediately before revealing the preimage. The SDK checks the live funding cell, approved asset and amount, and time left to recover the payment. Call settleinvoice with the preimage only after this check succeeds.
+4. Continue handling signing requests. Show the payment as received after getinvoice reports Paid and local records verify that the transfer was settled, the resulting balance is correct, and the wallet holds a complete recovery signature.
+
+Implement ChainVerifier::livecell and mediantimems using an independently trusted CKB source. For example, get the chain tip and use getblockmediantime with its hash. The SDK checks the later of the wallet's clock and the chain median time. It records approval to release the preimage but does not send it.
+
+[rust code block]
+
+An invoice's trampoline hint tells an external payer where to route the payment. The payer does not need the tenant ID or token. If the wallet is offline, the LSP can buffer an inbound payment while waiting for the private channel or wallet signer. The operator's buffer limit and the payment and invoice deadlines bound this wait. A buffered payment is not yet a receipt. Hosted payment flow and buffering
+
+## 5. Resume, close, and back up
+
+On resume or restart, restore the root signer, SignerStore, HostedSessionState, and the wallet's unfinished operation records. Besides the SDK records, an app needs the original opening intent, frozen and signed funding transactions when available, signed requests awaiting submission, and payment or invoice details including any unreleased preimage. Reload from durable storage rather than from a UI cache. Reconnect, resubscribe, and reconcile local records with RPC and chain state before taking the next action.
+
+SignerStore conditional writes must be atomic. Do not report success before a signing-state update is durable. Do not run two independent copies of the same signer state or roll back to an old snapshot to clear an error. A root key or tenant token alone cannot restore a channel. Keep a current backup of the root secret, signing records, and app state, and stop signing from the old installation before moving it to a new device.
+
+For a cooperative close, verify that there are no unsettled payments and the latest local commitment can be recovered. Save the approved fee split and call authorizeclose, then send shutdown_channel with force: false. Drive the signing loop and verify the final closing transaction and both refunds on CKB before showing the channel as closed. This is separate from watchtower-assisted on-chain recovery, which requires its own transaction and chain checks. The watchtower can monitor while the wallet is offline, but it cannot replace a required wallet signature or extend a chain deadline.
+
+## Verify the integration on devnet
+
+Start with two distinct tenants on the same LSP, both with enough liquidity in the direction of the test. Open both channels, send a 1 CKB payment, and verify that both wallets report the locally checked result. Then interrupt the receiving wallet after it creates an invoice and reconnect it while the payment is pending. Separately, test terminating and restarting the app to verify that it can restore the saved preimage and signing state. A test that only pauses a process does not verify restart recovery.
+
+- The Fiber Rust test agent shows native JSON-RPC and WebSocket adapters, independent CKB checks, and the initial commitment check before funding. It is a test fixture, not a production wallet policy.
+- Fiber Lab is a devnet CLI reference for tenant setup, external funding, and online and interrupted payments. Check its client against the SDK revision you use. In particular, do not copy a flow that signs funding before the wallet verifies the opening commitment, or a chain adapter that cannot return CKB median time. The lab's pause-and-resume scenario does not establish cross-process payment recovery.
+
+---
+
 ## Community SDK Overview
 
 Source: https://www.fiber.world/docs/build/community-sdk
 
 Community SDKs add higher-level application patterns on top of Fiber. They can
-shorten common integration work such as running a browser node, adding passkey
-authentication, or rendering a checkout flow.
+shorten common integration work such as running a browser node, connecting a
+wallet to Hosted LSP, or rendering a checkout flow.
 
   The projects in this section are maintained by their respective community
   authors. They are not official Fiber releases or support commitments. Review
@@ -1938,6 +2058,7 @@ authentication, or rendering a checkout flow.
 | --- | --- | --- |
 | fiber-pay | Typed RPC clients, browser WASM nodes, passkeys, React payment UI, and operator automation | Actively maintained; v0.3.1 declares Fiber JS 0.9.x; 0.10.1 requires integration testing |
 | fiber-checkout | Adding an invoice-based checkout component or custom checkout hooks to a React app | Spark grant completed; stable maintenance |
+| Fiber LSP SDK for TypeScript | Connecting a browser or Node.js wallet to Hosted LSP without running a local Fiber node | fiber-lsp-sdk v0.1.1 targets Fiber v0.11.0-rc1 for devnet and testnet |
 
 ## How projects are selected
 
@@ -1966,6 +2087,8 @@ it.
   automation.
 - Use fiber-checkout when your main requirement is an embeddable React
   checkout that creates invoices and observes their payment status.
+- Use the Fiber LSP SDK for TypeScript
+  when your wallet connects to Hosted LSP and keeps channel signing on the client.
 - Use the Fiber RPC reference directly when you need
   complete control or do not want another SDK dependency.
 
@@ -2401,6 +2524,26 @@ prefer adapting that same instance rather than starting a second node.
 - npm package
 - Spark completion report
 - Maintenance updates
+
+---
+
+## Fiber LSP SDK for TypeScript
+
+Source: https://www.fiber.world/docs/build/community-sdk/fiber-lsp-sdk
+
+fiber-lsp-sdk is a TypeScript SDK for connecting browser and Node.js wallets to Fiber Hosted LSP. It handles tenant registration, channel signing, payments, and recovery of unfinished operations. It wraps Fiber's Rust signer in WebAssembly so channel keys and signing stay in the client without running a local Fiber node.
+
+  This SDK is maintained by joii2020 in a personal repository. It is not an official Fiber or Nervos SDK. Version 0.1.1 targets Fiber v0.11.0-rc1 for devnet and testnet evaluation.
+
+## Try the SDK
+
+Install the published package. Node.js apps require Node.js 24 or later.
+
+[bash code block]
+
+Your app supplies the LSP configuration, a way to send signed registration proofs to the LSP operator, an independently trusted CKB data source, a CKB wallet for channel funding, persistent signer storage, and a callback for user approval. The operator can provide the registration endpoint. The app does not need to hold the operator token or create a separate user account for Fiber.
+
+Use the project's integration guide, 中文接入指南, or local devnet example for setup and payment flows. For the Rust SDK and JSON-RPC path, see Build a wallet with Hosted LSP.
 
 ---
 
@@ -3637,6 +3780,8 @@ Source: https://www.fiber.world/docs/operate/config-reference
 
 Fiber Node is mainly configured by config.yml. Many fields in this file can also be set from command-line flags or environment variables when starting fnn.
 
+This reference covers Fiber v0.10.1. For Hosted LSP on Fiber v0.11.0-rc1, follow Run a Hosted LSP.
+
 ## Configuration Loading
 
 Native fnn loads configuration file in this order:
@@ -3936,6 +4081,60 @@ No supported direct environment variable exists for native service directories, 
 [yaml code block]
 
 > Tip: Use the config files from the Fiber v0.10.1 release as starting points. They include the matching script hashes, cell deps, UDT whitelist entries, and bootnode addresses for each network.
+
+---
+
+## Run a Hosted LSP
+
+Source: https://www.fiber.world/docs/operate/hosted-lsp
+
+A single fnn process runs Hosted LSP, including the public trampoline node and the private channels for registered wallets. See Fiber's Hosted LSP guide.
+
+  Fiber v0.11.0-rc1 is the first release candidate with Hosted LSP. Use it on devnet or testnet, not mainnet. For this walkthrough, start with a fresh devnet.
+
+## Enable the service
+
+Download fnn for your platform from the v0.11.0-rc1 release assets. The release binaries include the lsp feature, but the service still needs to be enabled in your node configuration. To build from source instead, run the following in your Fiber checkout. See Fiber's Hosted LSP configuration guide.
+
+[bash code block]
+
+To start Hosted LSP, fnn requires both rpc.biscuitpublickey and rpc.biscuitprivatekeypath. The public key enables RPC authentication, even on localhost. The matching private key signs tenant tokens. Generate the pair with biscuit keypair and save the private key in a file readable only by the account running Fiber. See Eclipse Biscuit's key generation instructions.
+
+Add the following settings to a working node configuration. Keep your existing chain, P2P, and CKB RPC settings, and replace the example public key and private key path with your own.
+
+[yaml code block]
+
+Leave the built-in watchtower enabled. Hosted LSP requires it. The --services flag replaces the YAML list, so include lsp if you use the flag.
+
+If you set rpc.enabledmodules, include lsp and the other modules your clients use. To let clients subscribe to signing updates over WebSocket, enable pubsub and set rpc.wslisteningaddr. The addresses in this example accept only local connections. For remote clients, use HTTPS and secure WebSocket (wss://). See Fiber's RPC subscription reference.
+
+maxactivetenants controls how many registered tenants can be active at once. It does not limit registrations. Use maxpendingdeliveries to limit unfinished incoming payments across the service and maxpendingdeliveriespertenant to set the limit for each tenant. See Fiber's LSP configuration guide for the full list of limits.
+
+Set lsp.maxbufferdurationms to shorten how long the LSP can wait before forwarding a payment. The default wait limit is 24 hours, but the deadline for the invoice or incoming payment can end the wait sooner. Wallets cannot set this limit per invoice. See how Fiber receives and buffers hosted payments.
+
+## Verify the service
+
+Start fnn with --dir pointing to the data directory that contains config.yml.
+
+[bash code block]
+
+Set LSPSTATUSTOKEN to a Biscuit operator token that grants read("lsp"), then run the status check. See Fiber's LSP permissions and how to sign a Biscuit token.
+
+[bash code block]
+
+A successful response includes registeredtenants and activetenants in result. Both counts can be zero on a new node. See Fiber's lspgetstatus reference.
+
+If the node does not recognize the method, check that you built fnn with lsp and included lsp in the service and RPC module lists. If the node rejects the token, check that it was issued with the node's Biscuit key and grants read("lsp").
+
+## Register a tenant
+
+The wallet signs a fresh registration proof with its RootSigner. The signature covers the LSP's public node key, so a node with a different key cannot accept the proof. The LSP operator submits the proof to lspregistertenant. Fiber verifies it and issues or refreshes the tenant's access token. Fiber does not require an app account or a separate registration backend. See Fiber's lspregistertenant reference.
+
+write("lsp") is a Biscuit RPC permission, not part of the wallet's proof. The authenticated RPC endpoint rejects registration without a valid operator token granting it. The same permission lets operators start or evict tenants and revoke their tokens. Tenant tokens cannot call these methods, and inspection requires the separate read("lsp") permission. See Fiber's LSP permission rules.
+
+Registering a tenant or refreshing its token does not start its channels. Use lsplisttenants to see which tenants are active and check the status of their channels. Use lspgetpaymentdelivery to look up an incoming payment by its hash. See Fiber's LSP RPC reference.
+
+For native wallet integration and a devnet test checklist, see Build a wallet with Hosted LSP.
 
 ---
 
@@ -6030,6 +6229,43 @@ It cannot. A contract can verify only facts explicitly supplied by a transaction
 - Fiber Liquidity Solutions Research
 - Community discussion: Can CKB Give Fiber a Better Amboss?
 - Community project log: Building Opticrum on Fiber
+
+---
+
+## Hosted LSP
+
+Source: https://www.fiber.world/docs/concept/liquidity/hosted-lsp
+
+With Fiber's Hosted LSP (hosted Lightning Service Provider), a wallet can use payment channels without running its own Fiber node. The service runs private channels for registered wallets and a public trampoline node that forwards payments between those channels and the rest of the network. Each wallet keeps its channel signing keys and signs updates locally. See Fiber's Hosted LSP guide.
+
+  Hosted LSP merged into Fiber's develop branch and first shipped in v0.11.0-rc1. This release candidate is for devnet and testnet evaluation only. The stable v0.10.1 release does not include Hosted LSP. See Fiber's operating boundaries for the current limits.
+
+## How the wallet connects
+
+The wallet registers as a tenant so Fiber can keep its channels, invoices, and payments separate from those of other wallets. To register, the wallet signs a proof with its root key. The LSP issues a Biscuit access token for that tenant's RPC calls. The token authorizes those calls, but the wallet still has to sign channel updates. See Fiber's tenant registration and authorization notes.
+
+The tenant opens a private channel to the public trampoline node using external funding. The funding wallet signs the transaction inputs it contributes. Both sides of the channel run in the same Fiber process, but the tenant's wallet signs updates for its side. Fiber does not announce the private channel to the public network. See Fiber's External Funding guide and trampoline routing specification.
+
+The wallet opens the channel before it can receive payments. This differs from a Lightning just-in-time (JIT) channel, which opens when a payment arrives. To send, the wallet needs enough funds on its side of the channel. To receive, it needs enough funds on the public trampoline node's side. Every other channel along the route also needs enough liquidity in the direction of the payment. See Fiber's liquidity guide and Lightning bLIP 52 (LSPS2).
+
+## What happens when the wallet goes offline
+
+1. The wallet shares an invoice before going offline. The LSP signs the invoice with the tenant's Fiber node key. The wallet keeps the payment preimage, the secret needed to settle the payment. The invoice's TrampolineRouteHint tells the payer which public trampoline node to use without revealing the tenant ID or the private channel. Payers on Fiber v0.10.1 cannot decode this field.
+2. The public trampoline node accepts the incoming payment. If the tenant's private channel is unavailable, the node can keep the payment pending until the channel is ready. The wait cannot exceed the configured limit, and the invoice or incoming payment deadline may cut it short. Once the node forwards the payment, the usual payment deadlines apply. See how Fiber receives and buffers hosted payments.
+3. The wallet reconnects to settle the payment. It checks and signs any pending channel updates. Before releasing the preimage, the wallet uses Fiber's Rust signer SDK and an independent CKB source to verify the signed channel state and check that there is still time to claim the payment. See Fiber's client-side verification guide.
+
+Pending does not mean paid. If the wallet cannot settle the payment in time, it can fail. Reopening the wallet does not restart a payment that has already timed out.
+
+## What the service can and cannot do
+
+- Backups. Save the wallet's keys, channel signing state, and unfinished operations in storage that survives a restart. The root key alone is not enough to recover a channel. See how the wallet restores and backs up signer state.
+- Chain monitoring. Fiber's built-in watchtower monitors channels on CKB while the wallet is offline. If the wallet needs to sign an on-chain transaction, it still has to reconnect in time. See Fiber's remote signing guide.
+- Availability and privacy. The wallet relies on the LSP to create invoices, forward payments, and deliver signing requests. Keeping the signing keys on the wallet does not hide the payment details the LSP needs to forward payments. See which keys and responsibilities the LSP holds.
+
+## Next steps
+
+- Run a Hosted LSP for node setup and tenant registration.
+- Build a wallet with Hosted LSP to integrate the Rust signer SDK and handle channel operations from a native client.
 
 ---
 

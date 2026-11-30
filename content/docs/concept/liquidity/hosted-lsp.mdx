@@ -1,0 +1,40 @@
+---
+title: Hosted LSP
+description: How wallets use Fiber channels, sign updates locally, and settle pending payments after reconnecting
+date: 2026-11-25
+---
+
+import { Callout } from 'fumadocs-ui/components/callout';
+
+With Fiber's **Hosted LSP** (hosted Lightning Service Provider), a wallet can use payment channels without running its own Fiber node. The service runs private channels for registered wallets and a **public trampoline node** that forwards payments between those channels and the rest of the network. Each wallet keeps its channel signing keys and signs updates locally. See [Fiber's Hosted LSP guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md).
+
+<Callout type="info" title="Release status">
+  Hosted LSP [merged into Fiber's `develop` branch](https://github.com/nervosnetwork/fiber/pull/1623) and first shipped in [v0.11.0-rc1](https://github.com/nervosnetwork/fiber/releases/tag/v0.11.0-rc1). This release candidate is for devnet and testnet evaluation only. The stable [v0.10.1 release](https://github.com/nervosnetwork/fiber/releases/tag/v0.10.1) does not include Hosted LSP. See [Fiber's operating boundaries](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#configuration-and-operating-boundaries) for the current limits.
+</Callout>
+
+## How the wallet connects
+
+The wallet registers as a **tenant** so Fiber can keep its channels, invoices, and payments separate from those of other wallets. To register, the wallet signs a proof with its root key. The LSP issues a Biscuit access token for that tenant's RPC calls. The token authorizes those calls, but the wallet still has to sign channel updates. See [Fiber's tenant registration and authorization notes](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#registering-and-accessing-a-tenant).
+
+The tenant opens a private channel to the public trampoline node using **external funding**. The funding wallet signs the transaction inputs it contributes. Both sides of the channel run in the same Fiber process, but the tenant's wallet signs updates for its side. Fiber does not announce the private channel to the public network. See [Fiber's External Funding guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/external-funding.md) and [trampoline routing specification](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/specs/trampoline-routing.md).
+
+The wallet opens the channel before it can receive payments. This differs from a Lightning **just-in-time (JIT) channel**, which opens when a payment arrives. To send, the wallet needs enough funds on its side of the channel. To receive, it needs enough funds on the public trampoline node's side. Every other channel along the route also needs enough liquidity in the direction of the payment. See [Fiber's liquidity guide](/docs/concept/liquidity/overview) and [Lightning bLIP 52 (LSPS2)](https://github.com/lightning/blips/blob/master/blip-0052.md#abstract).
+
+## What happens when the wallet goes offline
+
+1. **The wallet shares an invoice before going offline.** The LSP signs the invoice with the tenant's Fiber node key. The wallet keeps the payment preimage, the secret needed to settle the payment. The invoice's `TrampolineRouteHint` tells the payer which public trampoline node to use without revealing the tenant ID or the private channel. Payers on Fiber v0.10.1 cannot decode this field.
+2. **The public trampoline node accepts the incoming payment.** If the tenant's private channel is unavailable, the node can keep the payment pending until the channel is ready. The wait cannot exceed the configured limit, and the invoice or incoming payment deadline may cut it short. Once the node forwards the payment, the usual payment deadlines apply. See [how Fiber receives and buffers hosted payments](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#receiving-and-buffering-a-payment).
+3. **The wallet reconnects to settle the payment.** It checks and signs any pending channel updates. Before releasing the preimage, the wallet uses Fiber's Rust signer SDK and an independent CKB source to verify the signed channel state and check that there is still time to claim the payment. See [Fiber's client-side verification guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/crates/fiber-lsp-sdk/README.md#client-side-verification-flow).
+
+**Pending does not mean paid.** If the wallet cannot settle the payment in time, it can fail. Reopening the wallet does not restart a payment that has already timed out.
+
+## What the service can and cannot do
+
+- **Backups.** Save the wallet's keys, channel signing state, and unfinished operations in storage that survives a restart. The root key alone is not enough to recover a channel. See [how the wallet restores and backs up signer state](/docs/build/sdk/hosted-lsp#5-resume-close-and-back-up).
+- **Chain monitoring.** Fiber's built-in **watchtower** monitors channels on CKB while the wallet is offline. If the wallet needs to sign an on-chain transaction, it still has to reconnect in time. See [Fiber's remote signing guide](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#private-channels-and-remote-signing).
+- **Availability and privacy.** The wallet relies on the LSP to create invoices, forward payments, and deliver signing requests. Keeping the signing keys on the wallet does not hide the payment details the LSP needs to forward payments. See [which keys and responsibilities the LSP holds](https://github.com/nervosnetwork/fiber/blob/v0.11.0-rc1/docs/lsp.md#architecture-and-ownership).
+
+## Next steps
+
+- [Run a Hosted LSP](/docs/operate/hosted-lsp) for node setup and tenant registration.
+- [Build a wallet with Hosted LSP](/docs/build/sdk/hosted-lsp) to integrate the Rust signer SDK and handle channel operations from a native client.

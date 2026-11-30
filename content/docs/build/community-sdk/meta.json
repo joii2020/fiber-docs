@@ -3,6 +3,7 @@
   "pages": [
     "index",
     "fiber-pay",
-    "fiber-checkout"
+    "fiber-checkout",
+    "fiber-lsp-sdk"
   ]
 }
